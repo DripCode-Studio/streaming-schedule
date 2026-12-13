@@ -43,13 +43,23 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   return NextResponse.json(stream);
 }
 
-export async function DELETE(_req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await requireAdminSession();
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const existing = await db.stream.findUnique({ where: { id: params.id } });
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
+  // `?scope=series` deletes every occurrence generated from the same rule.
+  if (req.nextUrl.searchParams.get('scope') === 'series') {
+    if (!existing.recurrenceId) {
+      return NextResponse.json({ error: 'This stream is not part of a recurring series.' }, { status: 400 });
+    }
+
+    const result = await db.stream.deleteMany({ where: { recurrenceId: existing.recurrenceId } });
+    return NextResponse.json({ ok: true, deleted: result.count });
+  }
+
   await db.stream.delete({ where: { id: params.id } });
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, deleted: 1 });
 }
