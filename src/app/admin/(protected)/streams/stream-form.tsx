@@ -1,13 +1,16 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { streamStatusValues, streamTypeValues } from '@/lib/validation';
 import { formatInZone, localInputToUtc, utcToLocalInput } from '@/lib/time';
 import {
+  ISO_DATE_PATTERN,
   MAX_OCCURRENCES,
   WEEKDAY_LABELS,
   WEEKDAY_ORDER,
+  addDaysToIsoDate,
+  describeWeekdays,
   generateOccurrenceStarts,
   weekdayOfLocalInput,
 } from '@/lib/recurrence';
@@ -34,8 +37,7 @@ const EMPTY: StreamFormValues = {
   category: '',
 };
 
-type RepeatMode = 'none' | 'weekly';
-type RepeatEndMode = 'count' | 'until';
+type RepeatMode = 'none' | 'custom';
 
 interface Props {
   mode: 'create' | 'edit';
@@ -49,9 +51,10 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
   const [values, setValues] = useState<StreamFormValues>({ ...EMPTY, ...initialValues });
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('none');
   const [repeatDays, setRepeatDays] = useState<number[]>([]);
-  const [repeatEndMode, setRepeatEndMode] = useState<RepeatEndMode>('count');
-  const [repeatCount, setRepeatCount] = useState('8');
-  const [repeatUntil, setRepeatUntil] = useState('');
+  const [rangeStart, setRangeStart] = useState('');
+  const [rangeEnd, setRangeEnd] = useState('');
+  const [specificDates, setSpecificDates] = useState<string[]>([]);
+  const [specificDateInput, setSpecificDateInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,15 +62,72 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
     setValues((v) => ({ ...v, [key]: value }));
   }
 
-  function changeRepeatMode(next: RepeatMode) {
-    setRepeatMode(next);
-    // Google Calendar pre-checks the weekday of the event you're editing.
-    if (next === 'weekly' && repeatDays.length === 0 && values.startTimeLocal) {
+  /** The stream's calendar date in its own timezone, or null if it can't be computed. */
+  function isoDateOfLocalInput(value: string): string | null {
+    if (!value) return null;
+    try {
+      return formatInZone(localInputToUtc(value, values.timezone), values.timezone, 'yyyy-MM-dd');
+    } catch {
+      return null;
+    }
+  }
+
+  function streamDate(): string | null {
+    return isoDateOfLocalInput(values.startTimeLocal);
+  }
+
+  /** Human label for a `yyyy-MM-dd` date in the stream's timezone. */
+  function formatDateLabel(date: string): string {
+    if (!date) return '—';
+    try {
+      return formatInZone(
+        localInputToUtc(`${date}T12:00`, values.timezone),
+        values.timezone,
+        'MMM d, yyyy'
+      );
+    } catch {
+      return date;
+    }
+  }
+
+  /** Fill the repeat range from a freshly chosen start time. */
+  function handleStartTimeChange(value: string) {
+    set('startTimeLocal', value);
+    if (repeatMode !== 'custom') return;
+
+    const date = isoDateOfLocalInput(value);
+    if (!date) return;
+
+    setRangeStart((current) => current || date);
+    setRangeEnd((current) => current || addDaysToIsoDate(date, 6));
+
+    if (repeatDays.length === 0) {
       try {
-        const day = weekdayOfLocalInput(values.startTimeLocal, values.timezone);
+        const day = weekdayOfLocalInput(value, values.timezone);
         if (day !== null) setRepeatDays([day]);
       } catch {
-        // Invalid timezone — surfaced on submit; leave the day picker empty for now.
+        // Invalid timezone — surfaced on submit.
+      }
+    }
+  }
+
+  function changeRepeatMode(next: RepeatMode) {
+    setRepeatMode(next);
+    if (next !== 'custom') return;
+
+    const date = streamDate();
+    if (date) {
+      setRangeStart((current) => current || date);
+      setRangeEnd((current) => current || addDaysToIsoDate(date, 6));
+
+      // Pre-check the weekday of the event you're creating, like Google Calendar.
+      if (repeatDays.length === 0) {
+        try {
+          const day = weekdayOfLocalInput(values.startTimeLocal, values.timezone);
+          if (day !== null) setRepeatDays([day]);
+        } catch {
+          // Invalid timezone — surfaced on submit.
+        }
       }
     }
   }
@@ -78,30 +138,49 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
     );
   }
 
-  const previewStarts = useMemo(() => {
-    if (repeatMode !== 'weekly' || repeatDays.length === 0 || !values.startTimeLocal) return null;
+  function addSpecificDate() {
+    if (!ISO_DATE_PATTERN.test(specificDateInput)) return;
+    setSpecificDates((dates) => [...new Set([...dates, specificDateInput])].sort());
+    setSpecificDateInput('');
+  }
 
-    const count = repeatEndMode === 'count' ? Number(repeatCount) : undefined;
-    if (count !== undefined && (!Number.isInteger(count) || count < 1)) return null;
-    if (repeatEndMode === 'until' && !repeatUntil) return null;
+  function removeSpecificDate(date: string) {
+    setSpecificDates((dates) => dates.filter((d) => d !== date));
+  }
+
+  function handleSpecificDateKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addSpecificDate();
+    }
+  }
+
+  const previewStarts = useMemo(() => {
+    if (repeatMode !== 'custom' || !values.startTimeLocal) return null;
+    if (repeatDays.length === 0 && specificDates.length === 0) return null;
+
+    const date = streamDate();
+    if (!date) return null;
 
     try {
       return generateOccurrenceStarts({
         start: localInputToUtc(values.startTimeLocal, values.timezone),
         timezone: values.timezone,
+        startDate: rangeStart || date,
+        endDate: rangeEnd || date,
         daysOfWeek: repeatDays,
-        count,
-        until: repeatEndMode === 'until' ? repeatUntil : undefined,
+        dates: specificDates,
       });
     } catch {
       return null;
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     repeatMode,
     repeatDays,
-    repeatEndMode,
-    repeatCount,
-    repeatUntil,
+    specificDates,
+    rangeStart,
+    rangeEnd,
     values.startTimeLocal,
     values.timezone,
   ]);
@@ -119,42 +198,49 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
 
     try {
       let recurrence:
-        | { daysOfWeek: number[]; count?: number; until?: string }
+        | { startDate: string; endDate: string; daysOfWeek: number[]; dates: string[] }
         | undefined;
 
-      if (mode === 'create' && repeatMode === 'weekly') {
-        if (repeatDays.length === 0) {
-          setError('Pick at least one day for the stream to repeat on.');
+      if (mode === 'create' && repeatMode === 'custom') {
+        const date = streamDate();
+        if (!date) {
+          setError('Check the timezone and start time before adding a repeat.');
           setSubmitting(false);
           return;
         }
 
-        if (repeatEndMode === 'count') {
-          const count = Number(repeatCount);
-          if (!Number.isInteger(count) || count < 1 || count > MAX_OCCURRENCES) {
-            setError(`Enter how many streams to create (1–${MAX_OCCURRENCES}).`);
-            setSubmitting(false);
-            return;
-          }
-          recurrence = { daysOfWeek: repeatDays, count };
-        } else {
-          if (!repeatUntil) {
-            setError('Choose the date the recurrence ends.');
-            setSubmitting(false);
-            return;
-          }
-          const startDate = formatInZone(
-            localInputToUtc(values.startTimeLocal, values.timezone),
-            values.timezone,
-            'yyyy-MM-dd'
-          );
-          if (repeatUntil < startDate) {
-            setError('The repeat end date must be on or after the start date.');
-            setSubmitting(false);
-            return;
-          }
-          recurrence = { daysOfWeek: repeatDays, until: repeatUntil };
+        if (!rangeStart || !rangeEnd) {
+          setError('Choose the first and last day of the repeat range.');
+          setSubmitting(false);
+          return;
         }
+        if (rangeStart < date) {
+          setError('The repeat range cannot start before the stream date.');
+          setSubmitting(false);
+          return;
+        }
+        if (rangeEnd < rangeStart) {
+          setError('The repeat range must end on or after it starts.');
+          setSubmitting(false);
+          return;
+        }
+        if (repeatDays.length === 0 && specificDates.length === 0) {
+          setError('Pick at least one day or add a specific date.');
+          setSubmitting(false);
+          return;
+        }
+        if (specificDates.some((specific) => specific < date)) {
+          setError(`Specific dates must be on or after the stream date (${date}).`);
+          setSubmitting(false);
+          return;
+        }
+
+        recurrence = {
+          startDate: rangeStart,
+          endDate: rangeEnd,
+          daysOfWeek: repeatDays,
+          dates: specificDates,
+        };
       }
 
       const payload = {
@@ -193,13 +279,9 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
     }
   }
 
-  const creatingMany = mode === 'create' && repeatMode === 'weekly' && previewStarts !== null;
-  const repeatSummary =
-    repeatMode === 'weekly'
-      ? WEEKDAY_ORDER.filter((day) => repeatDays.includes(day))
-          .map((day) => WEEKDAY_LABELS[day])
-          .join(', ')
-      : '';
+  const creatingMany = mode === 'create' && repeatMode === 'custom' && previewStarts !== null;
+  const capped = previewStarts !== null && previewStarts.length >= MAX_OCCURRENCES;
+  const streamDateLabel = streamDate();
 
   return (
     <form onSubmit={handleSubmit} className="flex max-w-2xl flex-col gap-6">
@@ -257,7 +339,7 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
             type="datetime-local"
             required
             value={values.startTimeLocal}
-            onChange={(e) => set('startTimeLocal', e.target.value)}
+            onChange={(e) => handleStartTimeChange(e.target.value)}
             className={inputClass}
           />
         </Field>
@@ -294,7 +376,7 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
             <div>
               <p className="font-mono text-xs uppercase tracking-wide text-faint">Repeat</p>
               <p className="mt-1 text-xs text-faint">
-                Weekly recurrence — same start/end time and timezone.
+                Pick days, a date range, specific dates, or any mix — same time for all.
               </p>
             </div>
             <select
@@ -303,15 +385,17 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
               className={inputClass}
             >
               <option value="none">Does not repeat</option>
-              <option value="weekly">Weekly</option>
+              <option value="custom">Custom days &amp; dates</option>
             </select>
           </div>
 
-          {repeatMode === 'weekly' && (
+          {repeatMode === 'custom' && (
             <div className="mt-4 flex flex-col gap-4 border-t border-border pt-4">
               <div>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-xs uppercase tracking-wide text-faint">Repeat on</span>
+                  <span className="font-mono text-xs uppercase tracking-wide text-faint">
+                    Days in the range (optional)
+                  </span>
                   <div className="flex gap-3 font-mono text-xs text-muted">
                     <button
                       type="button"
@@ -345,79 +429,118 @@ export function StreamForm({ mode, streamId, isRecurring = false, initialValues 
                     );
                   })}
                 </div>
+                <p className="mt-2 text-xs text-faint">
+                  Every matching day between the dates below gets a stream. Leave empty to use only
+                  specific dates.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <Field label="Range from">
+                  <input
+                    type="date"
+                    value={rangeStart}
+                    onChange={(e) => setRangeStart(e.target.value)}
+                    className={inputClass}
+                  />
+                </Field>
+                <Field label="Range to">
+                  <input
+                    type="date"
+                    value={rangeEnd}
+                    onChange={(e) => setRangeEnd(e.target.value)}
+                    className={inputClass}
+                  />
+                </Field>
               </div>
 
               <div>
-                <span className="font-mono text-xs uppercase tracking-wide text-faint">Ends</span>
-                <div className="mt-2 flex flex-col gap-2 text-sm text-muted">
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name="repeatEnd"
-                      checked={repeatEndMode === 'count'}
-                      onChange={() => setRepeatEndMode('count')}
-                      className="accent-accent"
-                    />
-                    <span>After</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={MAX_OCCURRENCES}
-                      value={repeatCount}
-                      onChange={(e) => {
-                        setRepeatEndMode('count');
-                        setRepeatCount(e.target.value);
-                      }}
-                      className={`${inputClass} w-20 py-1`}
-                    />
-                    <span>streams</span>
-                  </label>
-
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name="repeatEnd"
-                      checked={repeatEndMode === 'until'}
-                      onChange={() => setRepeatEndMode('until')}
-                      className="accent-accent"
-                    />
-                    <span>On</span>
-                    <input
-                      type="date"
-                      value={repeatUntil}
-                      onChange={(e) => {
-                        setRepeatEndMode('until');
-                        setRepeatUntil(e.target.value);
-                      }}
-                      className={`${inputClass} py-1`}
-                    />
-                  </label>
+                <span className="font-mono text-xs uppercase tracking-wide text-faint">
+                  Specific dates (optional)
+                </span>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    type="date"
+                    value={specificDateInput}
+                    min={streamDateLabel ?? undefined}
+                    onChange={(e) => setSpecificDateInput(e.target.value)}
+                    onKeyDown={handleSpecificDateKeyDown}
+                    className={`${inputClass} flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={addSpecificDate}
+                    disabled={!ISO_DATE_PATTERN.test(specificDateInput)}
+                    className="rounded border border-border px-3 py-2 text-sm text-muted hover:border-border-strong hover:text-ink disabled:opacity-50"
+                  >
+                    Add date
+                  </button>
                 </div>
+                {specificDates.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {specificDates.map((date) => (
+                      <span
+                        key={date}
+                        className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-1 font-mono text-xs text-muted"
+                      >
+                        {date}
+                        <button
+                          type="button"
+                          onClick={() => removeSpecificDate(date)}
+                          aria-label={`Remove ${date}`}
+                          className="text-faint hover:text-danger"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <p className="mt-2 text-xs text-faint">
+                  Added on top of the selected days — useful for one-off extra dates.
+                </p>
               </div>
 
               <p className="rounded bg-panel px-3 py-2 text-xs text-muted">
                 {previewStarts === null ? (
-                  'Pick at least one day and an end condition to preview the recurring streams.'
+                  'Pick a day or add a specific date to preview the streams.'
+                ) : previewStarts.length === 0 ? (
+                  'No streams match this repeat yet.'
                 ) : (
                   <>
                     Creates <span className="text-ink">{previewStarts.length}</span>{' '}
-                    {previewStarts.length === 1 ? 'stream' : 'streams'} on{' '}
-                    <span className="text-ink">{repeatSummary || 'the selected days'}</span> at{' '}
-                    <span className="text-ink">{values.startTimeLocal.slice(11, 16)}</span>{' '}
-                    {values.timezone}
-                    {previewStarts.length > 0 && (
+                    {previewStarts.length === 1 ? 'stream' : 'streams'}
+                    {repeatDays.length > 0 && (
                       <>
-                        , ending{' '}
-                        <span className="text-ink">
-                          {formatInZone(
-                            previewStarts[previewStarts.length - 1],
-                            values.timezone,
-                            'EEE, MMM d, yyyy'
-                          )}
-                        </span>
+                        {' '}
+                        on <span className="text-ink">{describeWeekdays(repeatDays)}</span> between{' '}
+                        <span className="text-ink">{formatDateLabel(rangeStart)}</span> and{' '}
+                        <span className="text-ink">{formatDateLabel(rangeEnd)}</span>
                       </>
                     )}
-                    .
+                    {specificDates.length > 0 && (
+                      <>
+                        {' '}
+                        {repeatDays.length > 0 ? 'plus' : 'on'}{' '}
+                        <span className="text-ink">{specificDates.length}</span>{' '}
+                        {specificDates.length === 1 ? 'specific date' : 'specific dates'}
+                      </>
+                    )}
+                    , all at <span className="text-ink">{values.startTimeLocal.slice(11, 16)}</span>{' '}
+                    {values.timezone}, ending{' '}
+                    <span className="text-ink">
+                      {formatInZone(
+                        previewStarts[previewStarts.length - 1],
+                        values.timezone,
+                        'EEE, MMM d, yyyy'
+                      )}
+                    </span>
+                    . The original stream date is always included.
+                    {capped && (
+                      <span className="mt-1 block text-danger">
+                        Only the first {MAX_OCCURRENCES} streams can be created — narrow the range.
+                      </span>
+                    )}
                   </>
                 )}
               </p>

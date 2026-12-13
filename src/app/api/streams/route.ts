@@ -91,10 +91,24 @@ export async function POST(req: NextRequest) {
   }
 
   // Recurring stream: materialize one row per occurrence, all sharing a group id.
-  const startDate = formatInZone(data.startTime, data.timezone, 'yyyy-MM-dd');
-  if (recurrence.until && recurrence.until < startDate) {
+  const streamDate = formatInZone(data.startTime, data.timezone, 'yyyy-MM-dd');
+  if (recurrence.startDate < streamDate) {
     return NextResponse.json(
-      { error: 'The repeat end date must be on or after the stream start date.' },
+      { error: 'The repeat range cannot start before the stream date.' },
+      { status: 400 }
+    );
+  }
+  if (recurrence.endDate < recurrence.startDate) {
+    return NextResponse.json(
+      { error: 'The repeat range must end on or after it starts.' },
+      { status: 400 }
+    );
+  }
+
+  const earlyDate = recurrence.dates.find((date) => date < streamDate);
+  if (earlyDate) {
+    return NextResponse.json(
+      { error: `Specific dates must be on or after the stream date (${streamDate}).` },
       { status: 400 }
     );
   }
@@ -102,9 +116,10 @@ export async function POST(req: NextRequest) {
   const starts = generateOccurrenceStarts({
     start: data.startTime,
     timezone: data.timezone,
+    startDate: recurrence.startDate,
+    endDate: recurrence.endDate,
     daysOfWeek: recurrence.daysOfWeek,
-    count: recurrence.count,
-    until: recurrence.until,
+    dates: recurrence.dates,
   });
 
   if (starts.length === 0) {
