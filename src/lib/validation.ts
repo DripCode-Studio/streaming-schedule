@@ -39,14 +39,18 @@ export type StreamInput = z.infer<typeof streamInputSchema>;
 
 export const recurrenceSchema = z
   .object({
-    daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1, 'Pick at least one day').max(7),
-    // End date as `yyyy-MM-dd` in the stream's timezone.
-    until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').optional(),
-    // Total number of streams, including the first one.
-    count: z.coerce.number().int().min(1).max(200).optional(),
+    // Range of dates to scan, inclusive, in the stream's timezone.
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'),
+    daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7).default([]),
+    // Extra one-off dates, even when their weekday isn't selected.
+    dates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')).max(200).default([]),
   })
-  .refine((value) => value.count !== undefined || value.until !== undefined, {
-    message: 'Choose when the recurrence ends',
+  .refine((value) => value.startDate <= value.endDate, {
+    message: 'The end of the range must be on or after the start',
+  })
+  .refine((value) => value.daysOfWeek.length > 0 || value.dates.length > 0, {
+    message: 'Pick at least one day or a specific date',
   });
 
 export type RecurrencePayload = z.infer<typeof recurrenceSchema>;

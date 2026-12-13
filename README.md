@@ -12,9 +12,10 @@ player, a searchable database-backed archive, and a full admin area to manage yo
   Twitch client secret never reaches the browser
 - **Admin area** (`/admin`) — sign in, dashboard stats, full stream CRUD (create, edit, delete,
   duplicate, reschedule, cancel)
-- **Weekly recurring streams** — when creating a stream, repeat it on any combination of
-  weekdays at the same time (e.g. Mon/Wed/Fri at 6pm), ending after N streams or on a date.
-  Occurrences show up as regular streams across the calendar and can be deleted all at once.
+- **Personalized recurring streams** — when creating a stream, repeat it on any combination of
+  weekdays inside a date range, and/or add specific one-off dates (e.g. Mon/Wed from Sep 14–27
+  plus Sep 30), all at the same time. Occurrences show up as regular streams across the calendar
+  and can be deleted all at once.
 - **REST API** — filterable/paginated stream listing plus series, projects, and live-status
   endpoints under `/api/`
 - **Database-backed archive** — Postgres via Prisma is the source of truth for everything
