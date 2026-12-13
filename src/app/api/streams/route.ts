@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { randomUUID } from 'crypto';
 import { db } from '@/lib/db';
 import { requireAdminSession } from '@/lib/require-admin';
-import { streamInputSchema } from '@/lib/validation';
+import { streamCreateSchema } from '@/lib/validation';
 import { uniqueSlug } from '@/lib/slug';
+import { generateOccurrenceStarts } from '@/lib/recurrence';
+import { formatInZone } from '@/lib/time';
 
 export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
@@ -55,30 +58,90 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json();
-  const parsed = streamInputSchema.safeParse(body);
+  const parsed = streamCreateSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const { tagIds, ...data } = parsed.data;
+  const { tagIds, recurrence, ...data } = parsed.data;
+  const tags = tagIds?.length ? { connect: tagIds.map((id) => ({ id })) } : undefined;
 
-  const slug = await uniqueSlug(
-    data.title,
-    async (candidate) => (await db.stream.count({ where: { slug: candidate } })) > 0
-  );
+  const baseData = {
+    ...data,
+    thumbnailUrl: data.thumbnailUrl || null,
+    twitchUrl: data.twitchUrl || null,
+    twitchVodUrl: data.twitchVodUrl || null,
+    youtubeUrl: data.youtubeUrl || null,
+    tags,
+  };
 
-  const stream = await db.stream.create({
-    data: {
-      ...data,
-      slug,
-      thumbnailUrl: data.thumbnailUrl || null,
-      twitchUrl: data.twitchUrl || null,
-      twitchVodUrl: data.twitchVodUrl || null,
-      youtubeUrl: data.youtubeUrl || null,
-      tags: tagIds?.length ? { connect: tagIds.map((id) => ({ id })) } : undefined,
-    },
-    include: { series: true, project: true, tags: true },
+  // Single stream: behave exactly as before.
+  if (!recurrence) {
+    const slug = await uniqueSlug(
+      data.title,
+      async (candidate) => (await db.stream.count({ where: { slug: candidate } })) > 0
+    );
+
+    const stream = await db.stream.create({
+      data: { ...baseData, slug },
+      include: { series: true, project: true, tags: true },
+    });
+
+    return NextResponse.json(stream, { status: 201 });
+  }
+
+  // Recurring stream: materialize one row per occurrence, all sharing a group id.
+  const startDate = formatInZone(data.startTime, data.timezone, 'yyyy-MM-dd');
+  if (recurrence.until && recurrence.until < startDate) {
+    return NextResponse.json(
+      { error: 'The repeat end date must be on or after the stream start date.' },
+      { status: 400 }
+    );
+  }
+
+  const starts = generateOccurrenceStarts({
+    start: data.startTime,
+    timezone: data.timezone,
+    daysOfWeek: recurrence.daysOfWeek,
+    count: recurrence.count,
+    until: recurrence.until,
   });
 
-  return NextResponse.json(stream, { status: 201 });
+  if (starts.length === 0) {
+    return NextResponse.json({ error: 'The recurrence did not produce any streams.' }, { status: 400 });
+  }
+
+  // Reserve unique slugs up front: the count query can't see rows created in
+  // the same transaction, so track candidates locally as well.
+  const used = new Set<string>();
+  const slugs: string[] = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const slug = await uniqueSlug(
+      data.title,
+      async (candidate) => used.has(candidate) || (await db.stream.count({ where: { slug: candidate } })) > 0
+    );
+    used.add(slug);
+    slugs.push(slug);
+  }
+
+  const durationMs = data.endTime ? data.endTime.getTime() - data.startTime.getTime() : null;
+  const recurrenceId = randomUUID();
+
+  const created = await db.$transaction(
+    starts.map((startTime, index) =>
+      db.stream.create({
+        data: {
+          ...baseData,
+          slug: slugs[index],
+          startTime,
+          endTime:
+            durationMs != null && durationMs > 0 ? new Date(startTime.getTime() + durationMs) : null,
+          recurrenceId,
+        },
+        include: { series: true, project: true, tags: true },
+      })
+    )
+  );
+
+  return NextResponse.json({ items: created, count: created.length, recurrenceId }, { status: 201 });
 }

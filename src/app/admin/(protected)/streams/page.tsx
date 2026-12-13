@@ -38,6 +38,14 @@ export default async function AdminStreamsPage() {
                 <div className="flex items-center gap-3">
                   <p className="truncate text-sm font-medium text-ink">{s.title}</p>
                   <StatusBadge status={s.status} />
+                  {s.recurrenceId && (
+                    <span
+                      className="font-mono text-xs text-faint"
+                      title="Part of a recurring series"
+                    >
+                      ↻ repeats
+                    </span>
+                  )}
                 </div>
                 <p className="mt-1 font-mono text-xs text-muted">
                   {formatInZone(s.startTime, s.timezone, 'EEE, MMM d, yyyy · HH:mm z')}
@@ -49,7 +57,7 @@ export default async function AdminStreamsPage() {
                   )}
                 </p>
               </div>
-              <StreamRowActions streamId={s.id} />
+              <StreamRowActions streamId={s.id} recurrenceId={s.recurrenceId} />
             </div>
           ))}
         </div>

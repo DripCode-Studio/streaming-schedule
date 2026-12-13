@@ -18,6 +18,7 @@ export default async function EditStreamPage({ params }: Props) {
       <StreamForm
         mode="edit"
         streamId={stream.id}
+        isRecurring={Boolean(stream.recurrenceId)}
         initialValues={{
           title: stream.title,
           description: stream.description ?? '',

@@ -36,3 +36,23 @@ export const streamInputSchema = z.object({
 });
 
 export type StreamInput = z.infer<typeof streamInputSchema>;
+
+export const recurrenceSchema = z
+  .object({
+    daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1, 'Pick at least one day').max(7),
+    // End date as `yyyy-MM-dd` in the stream's timezone.
+    until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').optional(),
+    // Total number of streams, including the first one.
+    count: z.coerce.number().int().min(1).max(200).optional(),
+  })
+  .refine((value) => value.count !== undefined || value.until !== undefined, {
+    message: 'Choose when the recurrence ends',
+  });
+
+export type RecurrencePayload = z.infer<typeof recurrenceSchema>;
+
+export const streamCreateSchema = streamInputSchema.extend({
+  recurrence: recurrenceSchema.optional(),
+});
+
+export type StreamCreateInput = z.infer<typeof streamCreateSchema>;
